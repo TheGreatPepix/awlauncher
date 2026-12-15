@@ -195,7 +195,7 @@ void main() {
     expect(painter().player, closeTo(300 - 64, 0.5));
     await tester.tapAt(Offset.zero);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Ping-pong'), findsOneWidget);
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
