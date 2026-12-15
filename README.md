@@ -110,7 +110,7 @@ GitHub Actions builds and tests the launcher on every push and pull request, als
 
 The icon is in two files: `app/windows/runner/resources/app_icon.ico` for the window and the tray, and `installer/awlauncher.ico` for the installer and, through `go generate ./cmd/awbridge`, the bridge.
 
-The core uses [bodgit/sevenzip](https://github.com/bodgit/sevenzip) and [go-deltasync/vcdiff](https://github.com/go-deltasync/vcdiff); the window uses [Flutter](https://flutter.dev) and [file_selector](https://pub.dev/packages/file_selector). The interface font is Roboto Flex, under the SIL Open Font License.
+The core uses [bodgit/sevenzip](https://github.com/bodgit/sevenzip) and a local copy of [go-deltasync/vcdiff](https://github.com/go-deltasync/vcdiff) with target preallocation; the window uses [Flutter](https://flutter.dev) and [file_selector](https://pub.dev/packages/file_selector). The interface font is Roboto Flex, under the SIL Open Font License.
 
 ## License
 

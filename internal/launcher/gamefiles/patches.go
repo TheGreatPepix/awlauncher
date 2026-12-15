@@ -27,10 +27,20 @@ const (
 
 // buildLimits picks how many deltas are decoded at once and how much memory
 // they may hold together: half of the memory that is free right now.
-func buildLimits() (int, int64) {
+func buildLimits(gameRoot string) (int, int64) {
 	jobs := min(max(runtime.NumCPU()/2, 2), 8)
+	if !platform.SolidState(gameRoot) {
+		jobs = 1
+	}
 	budget := min(max(platform.MemoryAvailable()/2, minBuildMemory), maxBuildMemory)
 	return jobs, budget
+}
+
+func patchDownloadJobs(root string) int {
+	if platform.SolidState(root) {
+		return patchJobs
+	}
+	return 1
 }
 
 func InstallPatches(gameRoot string, patches []patchInfo, keepBackups bool) error {
@@ -70,7 +80,7 @@ func InstallPatches(gameRoot string, patches []patchInfo, keepBackups bool) erro
 		if err := ensureFree(cacheRoot, meta.Missing(payload)); err != nil {
 			return err
 		}
-		if err := meta.Download(patchClient(), payload, patchJobs); err != nil {
+		if err := meta.Download(patchClient(), payload, patchDownloadJobs(cacheRoot)); err != nil {
 			return err
 		}
 		if i+1 < len(patches) {
@@ -84,7 +94,7 @@ func InstallPatches(gameRoot string, patches []patchInfo, keepBackups bool) erro
 		if err := os.MkdirAll(stage, 0755); err != nil {
 			return err
 		}
-		jobs, budget := buildLimits()
+		jobs, budget := buildLimits(gameRoot)
 		if err := ensureFree(cacheRoot, stageSize(stage, manifest)); err != nil {
 			return err
 		}
@@ -221,7 +231,7 @@ func (p StagedVKPatch) Preload(gameRoot string) error {
 		}
 	}
 	log.Printf("Preloading VK Play patch %d -> %d (%s remaining).\n", p.Source, p.Destination, progress.FormatBytes(missing))
-	if err := p.meta.Download(patchClient(), payload, patchJobs); err != nil {
+	if err := p.meta.Download(patchClient(), payload, patchDownloadJobs(cacheRoot)); err != nil {
 		return err
 	}
 	log.Printf("VK Play patch %d -> %d is preloaded; installation waits for the official catalog.\n", p.Source, p.Destination)
@@ -245,29 +255,34 @@ func hasPatchPayload(meta torrent.Meta) bool {
 
 type prefetch struct {
 	meta   torrent.Meta
+	ok     bool
 	cancel context.CancelFunc
 	done   chan struct{}
 }
 
 func startPrefetch(client *http.Client, cacheRoot string, p patchInfo) *prefetch {
-	meta, err := fetchTorrent(client, p.TorrentURL, p.TorrentSHA1)
-	if err != nil {
-		return nil
-	}
-	payload := patchDir(cacheRoot, p)
-	missing := meta.Missing(payload)
-	if missing == 0 {
-		return &prefetch{meta: meta}
-	}
-	if free, err := platform.DiskFree(cacheRoot); err != nil || free < missing+prefetchReserve {
-		return &prefetch{meta: meta}
-	}
 	ctx, cancel := context.WithCancel(context.Background())
-	pre := &prefetch{meta: meta, cancel: cancel, done: make(chan struct{})}
-	log.Printf("Patch %d -> %d downloads in the background meanwhile (%s).\n", p.Source, p.Destination, progress.FormatBytes(missing))
+	pre := &prefetch{cancel: cancel, done: make(chan struct{})}
 	go func() {
 		defer close(pre.done)
-		err := meta.Prefetch(ctx, patchClient(), payload, patchJobs, progress.Default.Quiet())
+		meta, err := fetchTorrentContext(ctx, client, p.TorrentURL, p.TorrentSHA1)
+		if err != nil {
+			if !errors.Is(err, context.Canceled) {
+				log.Printf("Could not prepare the background download of patch %d -> %d: %v\n", p.Source, p.Destination, err)
+			}
+			return
+		}
+		pre.meta, pre.ok = meta, true
+		payload := patchDir(cacheRoot, p)
+		missing := meta.Missing(payload)
+		if missing == 0 {
+			return
+		}
+		if free, err := platform.DiskFree(cacheRoot); err != nil || free < missing+prefetchReserve {
+			return
+		}
+		log.Printf("Patch %d -> %d downloads in the background meanwhile (%s).\n", p.Source, p.Destination, progress.FormatBytes(missing))
+		err = meta.Prefetch(ctx, patchClient(), payload, patchDownloadJobs(cacheRoot), progress.Default.Quiet())
 		if err != nil && !errors.Is(err, context.Canceled) {
 			log.Printf("The background download of patch %d -> %d stopped: %v; it goes on when that patch is next.\n", p.Source, p.Destination, err)
 		}
@@ -279,11 +294,9 @@ func (p *prefetch) stop() (torrent.Meta, bool) {
 	if p == nil {
 		return torrent.Meta{}, false
 	}
-	if p.cancel != nil {
-		p.cancel()
-		<-p.done
-	}
-	return p.meta, true
+	p.cancel()
+	<-p.done
+	return p.meta, p.ok
 }
 
 func CacheDir(gameRoot string) string {

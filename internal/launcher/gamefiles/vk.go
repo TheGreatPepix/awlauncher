@@ -1,6 +1,7 @@
 package gamefiles
 
 import (
+	"context"
 	"crypto/md5"
 	"encoding/hex"
 	"errors"
@@ -44,7 +45,11 @@ func fetchVKDistrib(build int) (vkDistrib, error) {
 }
 
 func fetchTorrent(client *http.Client, link, sha1 string) (torrent.Meta, error) {
-	data, err := httpx.Get(client, link, 16<<20)
+	return fetchTorrentContext(context.Background(), client, link, sha1)
+}
+
+func fetchTorrentContext(ctx context.Context, client *http.Client, link, sha1 string) (torrent.Meta, error) {
+	data, err := httpx.GetContext(ctx, client, link, 16<<20)
 	if err != nil {
 		return torrent.Meta{}, err
 	}

@@ -35,6 +35,10 @@ func (s stallReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+type RangeObserver interface {
+	WriteRange(offset int64, p []byte)
+}
+
 type Request struct {
 	Client   *http.Client
 	URL      string
@@ -43,6 +47,27 @@ type Request struct {
 	Size     int64
 	NewHash  func() hash.Hash
 	Progress *progress.Board
+	Verify   RangeObserver
+}
+
+type observedRange struct {
+	observer RangeObserver
+	offset   int64
+}
+
+func (w *observedRange) Write(p []byte) (int, error) {
+	w.observer.WriteRange(w.offset, p)
+	w.offset += int64(len(p))
+	return len(p), nil
+}
+
+func observePrefix(file *os.File, observer RangeObserver, size int64) error {
+	if observer == nil || size == 0 {
+		return nil
+	}
+	w := &observedRange{observer: observer}
+	_, err := io.CopyBuffer(w, io.NewSectionReader(file, 0, size), make([]byte, 1<<20))
+	return err
 }
 
 func File(client *http.Client, source, dst, label string, expected int64) error {
@@ -52,6 +77,19 @@ func File(client *http.Client, source, dst, label string, expected int64) error 
 
 func Fetch(ctx context.Context, r Request) ([]byte, error) {
 	if info, err := os.Stat(r.Dst); err == nil && info.Size() == r.Size {
+		if r.Verify != nil {
+			file, err := os.Open(r.Dst)
+			if err != nil {
+				return nil, err
+			}
+			err = observePrefix(file, r.Verify, r.Size)
+			if closeErr := file.Close(); err == nil {
+				err = closeErr
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
 		return nil, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(r.Dst), 0755); err != nil {
@@ -103,6 +141,9 @@ func fetchOnce(ctx context.Context, r Request, partial string, task *progress.Ta
 	}
 	if pos == r.Size {
 		h, err := hashPrefix(file, r.NewHash, pos)
+		if err == nil {
+			err = observePrefix(file, r.Verify, pos)
+		}
 		if err != nil {
 			return nil, false, err
 		}
@@ -136,6 +177,9 @@ func fetchOnce(ctx context.Context, r Request, partial string, task *progress.Ta
 		return nil, false, err
 	}
 	h, err := hashPrefix(file, r.NewHash, pos)
+	if err == nil {
+		err = observePrefix(file, r.Verify, pos)
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -143,6 +187,9 @@ func fetchOnce(ctx context.Context, r Request, partial string, task *progress.Ta
 	out := io.MultiWriter(file, task)
 	if h != nil {
 		out = io.MultiWriter(file, task, h)
+	}
+	if r.Verify != nil {
+		out = io.MultiWriter(out, &observedRange{observer: r.Verify, offset: pos})
 	}
 	if _, err := io.Copy(out, io.LimitReader(stallReader{resp.Body, stall}, r.Size-pos+1)); err != nil {
 		return nil, false, nil

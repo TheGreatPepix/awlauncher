@@ -22,8 +22,8 @@ import (
 	"github.com/TheGreatPepix/awlauncher/internal/download"
 	"github.com/TheGreatPepix/awlauncher/internal/fileutil"
 	"github.com/TheGreatPepix/awlauncher/internal/progress"
+	"github.com/TheGreatPepix/awlauncher/internal/vcdiff"
 	"github.com/bodgit/sevenzip"
-	"github.com/go-deltasync/vcdiff"
 )
 
 func loadManifest(payload string, patch patchInfo) (Manifest, error) {
@@ -239,12 +239,8 @@ func stagePatch(game, payload, stage string, manifest Manifest, jobs int, budget
 		return valid, err
 	}
 
-	// The full files and the deltas come from separate archives, so both are
-	// built at the same time.
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	jobs = max(jobs, 1)
+	buildApp := func() {
 		for _, job := range appJobs {
 			if failed.Load() {
 				return
@@ -269,9 +265,21 @@ func stagePatch(game, payload, stage string, manifest Manifest, jobs int, budget
 				return
 			}
 		}
-	}()
+	}
 
-	jobs = max(jobs, 1)
+	// Separate archives can be decoded together on SSDs. A single job denotes
+	// a rotating disk, where sequential archive reads avoid seeking.
+	var wg sync.WaitGroup
+	if jobs == 1 {
+		buildApp()
+	} else {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			buildApp()
+		}()
+	}
+
 	mem := newMemBudget(max(budget, 64<<20))
 	slots := make(chan struct{}, jobs)
 	for _, job := range deltaJobs {
@@ -314,7 +322,7 @@ func stagePatch(game, payload, stage string, manifest Manifest, jobs int, budget
 			source, err := os.ReadFile(job.source)
 			if err == nil {
 				err = verifiedOutput(job.out, job.item, func(w io.Writer) error {
-					_, e := vcdiff.Decode(source, bytes.NewReader(data), w)
+					_, e := vcdiff.DecodeWithCapacity(source, bytes.NewReader(data), w, job.item.Size)
 					return e
 				})
 			}
@@ -336,10 +344,9 @@ func readMember(f *sevenzip.File) ([]byte, error) {
 		return nil, err
 	}
 	defer r.Close()
-	data := make([]byte, 0, f.UncompressedSize)
-	buf := bytes.NewBuffer(data)
-	_, err = io.Copy(buf, progress.Default.Reader(r))
-	return buf.Bytes(), err
+	data := make([]byte, int(f.UncompressedSize))
+	_, err = io.ReadFull(progress.Default.Reader(r), data)
+	return data, err
 }
 
 func stageName(root, name string, seen map[string]bool, names *[]string) error {

@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/go-deltasync/vcdiff"
+	"github.com/TheGreatPepix/awlauncher/internal/vcdiff"
 )
 
 const stageFixtureDeltas = 12

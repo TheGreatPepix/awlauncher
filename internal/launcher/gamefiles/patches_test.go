@@ -117,8 +117,13 @@ func TestPrefetchLoadsTheNextPatchAndStopsOnRequest(t *testing.T) {
 			t.Fatalf("%s holds %q", name, data)
 		}
 	}
-	if again := startPrefetch(srv.Client(), cache, next); again == nil || again.done != nil {
-		t.Fatalf("a complete payload started another download: %+v", again)
+	again := startPrefetch(srv.Client(), cache, next)
+	if again == nil || again.done == nil {
+		t.Fatalf("no prefetch task for a complete payload: %+v", again)
+	}
+	<-again.done
+	if meta, ok := again.stop(); !ok || meta.Name != "quick" {
+		t.Fatalf("complete payload was not retained: %+v", meta)
 	}
 
 	stuck := patchInfo{Source: 2, Destination: 3, TorrentURL: srv.URL + "/slow.torrent", TorrentSHA1: sign(slow)}
@@ -138,5 +143,32 @@ func TestPrefetchLoadsTheNextPatchAndStopsOnRequest(t *testing.T) {
 	var none *prefetch
 	if _, ok := none.stop(); ok {
 		t.Fatal("stopping nothing returned a torrent")
+	}
+}
+
+func TestPrefetchDoesNotBlockOnTorrent(t *testing.T) {
+	entered := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	p := patchInfo{Source: 1, Destination: 2, TorrentURL: srv.URL}
+	start := time.Now()
+	pre := startPrefetch(srv.Client(), t.TempDir(), p)
+	if pre == nil || time.Since(start) > 100*time.Millisecond {
+		t.Fatal("starting prefetch waited for the torrent request")
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("torrent request did not start")
+	}
+	start = time.Now()
+	if _, ok := pre.stop(); ok {
+		t.Fatal("cancelled torrent metadata was accepted")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("cancelling torrent metadata did not stop its request")
 	}
 }

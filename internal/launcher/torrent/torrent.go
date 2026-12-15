@@ -233,14 +233,20 @@ func (t Meta) Download(client *http.Client, root string, jobs int) error {
 	for attempt := 0; attempt < 2; attempt++ {
 		missing := t.Missing(root)
 		progress.Default.Begin("Downloading", progress.UnitBytes, total, total-missing)
-		err := t.fetchFiles(context.Background(), client, root, jobs, progress.Default)
+		stream, err := t.fetchFilesChecked(context.Background(), client, root, jobs, progress.Default, true)
 		progress.Default.End()
 		if err != nil {
 			return err
 		}
-		bad, err := t.badFiles(root)
-		if err != nil {
-			return err
+		var bad []string
+		badPieces, checked := stream.result()
+		if checked {
+			bad = t.badFileNames(badPieces)
+		} else {
+			bad, err = t.badFiles(root)
+			if err != nil {
+				return err
+			}
 		}
 		if len(bad) == 0 {
 			return nil
@@ -286,8 +292,13 @@ func (t Meta) Missing(root string) int64 {
 }
 
 func (t Meta) fetchFiles(ctx context.Context, client *http.Client, root string, jobs int, board *progress.Board) error {
+	_, err := t.fetchFilesChecked(ctx, client, root, jobs, board, false)
+	return err
+}
+
+func (t Meta) fetchFilesChecked(ctx context.Context, client *http.Client, root string, jobs int, board *progress.Board, verify bool) (*pieceStream, error) {
 	if err := os.MkdirAll(root, 0755); err != nil {
-		return err
+		return nil, err
 	}
 	var files []File
 	for _, file := range t.Files {
@@ -295,7 +306,15 @@ func (t Meta) fetchFiles(ctx context.Context, client *http.Client, root string, 
 			files = append(files, file)
 		}
 	}
-	return workers.Each(files, jobs, func(file File) error {
+	var stream *pieceStream
+	if verify {
+		stream = newPieceStream(t)
+	}
+	err := workers.Each(files, jobs, func(file File) error {
+		var observer download.RangeObserver
+		if stream != nil {
+			observer = stream.observer(file.Name)
+		}
 		_, err := download.Fetch(ctx, download.Request{
 			Client:   client,
 			URL:      t.Webseed + url.PathEscape(t.Name) + "/" + file.Name,
@@ -303,12 +322,14 @@ func (t Meta) fetchFiles(ctx context.Context, client *http.Client, root string, 
 			Label:    file.Name,
 			Size:     file.Size,
 			Progress: board,
+			Verify:   observer,
 		})
 		if err != nil {
 			return fmt.Errorf("%s: %w", file.Name, err)
 		}
 		return nil
 	})
+	return stream, err
 }
 
 type zeroReader struct{}
@@ -327,11 +348,6 @@ func (t Meta) verifyPieces(root string) error {
 }
 
 func (t Meta) badFiles(root string) ([]string, error) {
-	type span struct {
-		name       string
-		start, end int64
-	}
-	var spans []span
 	var readers []io.Reader
 	var opened []*os.File
 	defer func() {
@@ -341,9 +357,6 @@ func (t Meta) badFiles(root string) ([]string, error) {
 	}()
 	var total int64
 	for _, item := range t.Files {
-		if !item.Padding {
-			spans = append(spans, span{item.Name, total, total + item.Size})
-		}
 		total += item.Size
 		if item.Padding {
 			readers = append(readers, io.LimitReader(zeroReader{}, item.Size))
@@ -363,6 +376,22 @@ func (t Meta) badFiles(root string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	return t.badFileNames(badPiece), nil
+}
+
+func (t Meta) badFileNames(badPiece []bool) []string {
+	type span struct {
+		name       string
+		start, end int64
+	}
+	var spans []span
+	var total int64
+	for _, item := range t.Files {
+		if !item.Padding {
+			spans = append(spans, span{item.Name, total, total + item.Size})
+		}
+		total += item.Size
+	}
 	badSet := map[string]bool{}
 	var bad []string
 	for i, broken := range badPiece {
@@ -378,7 +407,7 @@ func (t Meta) badFiles(root string) ([]string, error) {
 			}
 		}
 	}
-	return bad, nil
+	return bad
 }
 
 type piece struct {

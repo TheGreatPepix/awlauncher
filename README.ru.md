@@ -114,7 +114,7 @@ GitHub Actions собирает и тестирует лаунчер при ка
 
 Значок лежит в двух файлах: `app/windows/runner/resources/app_icon.ico` для окна и трея и `installer/awlauncher.ico` для установщика и, через `go generate ./cmd/awbridge`, для переходного exe.
 
-Ядро использует [bodgit/sevenzip](https://github.com/bodgit/sevenzip) и [go-deltasync/vcdiff](https://github.com/go-deltasync/vcdiff); окно — [Flutter](https://flutter.dev) и [file_selector](https://pub.dev/packages/file_selector). Шрифт интерфейса — Roboto Flex, под лицензией SIL Open Font License.
+Ядро использует [bodgit/sevenzip](https://github.com/bodgit/sevenzip) и локальную копию [go-deltasync/vcdiff](https://github.com/go-deltasync/vcdiff) с предварительным выделением результата; окно — [Flutter](https://flutter.dev) и [file_selector](https://pub.dev/packages/file_selector). Шрифт интерфейса — Roboto Flex, под лицензией SIL Open Font License.
 
 ## Лицензия
 

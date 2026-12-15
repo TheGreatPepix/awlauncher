@@ -193,7 +193,11 @@ void main() {
     await mouse.moveTo(Offset(10, tester.getRect(field).bottom));
     await tester.pump(const Duration(milliseconds: 16));
     expect(painter().player, closeTo(300 - 64, 0.5));
-    await tester.tap(find.text('Close'));
+    await tester.tapAt(Offset.zero);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Ping-pong'), findsOneWidget);
+    await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
     expect(find.text('Ping-pong'), findsNothing);
   });

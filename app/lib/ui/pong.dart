@@ -14,8 +14,9 @@ Future<void> showPong(BuildContext context) {
     (context) => AwDialog(
       title: t('Ping-pong'),
       body: const [_Pong()],
-      actions: [FilledButton(autofocus: true, onPressed: () => closeDialog(context), child: Text(t('Close')))],
+      actions: [IconButton(autofocus: true, tooltip: t('Close'), onPressed: () => closeDialog(context), icon: const Icon(Icons.close))],
     ),
+    dismissible: false,
   );
 }
 

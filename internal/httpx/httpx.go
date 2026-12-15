@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -20,7 +21,15 @@ func (e *StatusError) Error() string { return fmt.Sprintf("%s: HTTP %d", e.Host,
 func (e *StatusError) ClientError() bool { return e.Code >= 400 && e.Code < 500 }
 
 func Get(client *http.Client, url string, max int64) ([]byte, error) {
-	resp, err := client.Get(url)
+	return GetContext(context.Background(), client, url, max)
+}
+
+func GetContext(ctx context.Context, client *http.Client, url string, max int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
