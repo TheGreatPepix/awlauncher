@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/TheGreatPepix/awlauncher/internal/download"
@@ -31,7 +33,7 @@ func fetchVKDistrib(build int) (vkDistrib, error) {
 		return vkDistrib{}, err
 	}
 	if build != 0 && info.Destination != build {
-		return vkDistrib{}, fmt.Errorf("the official full client is build %d, but the installed game is build %d; update it first", info.Destination, build)
+		return vkDistrib{}, fmt.Errorf("the official full client is build %d, but the requested build is %d", info.Destination, build)
 	}
 	meta, err := fetchTorrent(client, info.TorrentURL, info.TorrentSHA1)
 	if err != nil {
@@ -42,6 +44,65 @@ func fetchVKDistrib(build int) (vkDistrib, error) {
 		return vkDistrib{}, err
 	}
 	return vkDistrib{info: info, meta: meta, manifest: manifest, compressed: compressed}, nil
+}
+
+// newVKFullFileFallback loads full-client metadata only when a delta actually
+// fails. This keeps ordinary updates fast and lets modified or missing source
+// files be replaced by their verified destination versions.
+func newVKFullFileFallback(build int) deltaFallback {
+	var once sync.Once
+	var distrib vkDistrib
+	var loadErr error
+	return func(item ManifestFile, dst string) error {
+		once.Do(func() { distrib, loadErr = fetchVKDistrib(build) })
+		if loadErr != nil {
+			return loadErr
+		}
+		return downloadVKFullFile(distrib, item, dst)
+	}
+}
+
+func downloadVKFullFile(distrib vkDistrib, item ManifestFile, dst string) error {
+	set, err := distrib.files([]string{item.Name})
+	if err != nil {
+		return err
+	}
+	if len(set.Files) != 1 {
+		return fmt.Errorf("%s is not present in the official full client", item.Name)
+	}
+	f := set.Files[0]
+	if f.Size != item.Size || !strings.EqualFold(f.Hash, item.MD5) {
+		return fmt.Errorf("%s differs between the patch and the official full client", item.Name)
+	}
+	client := &http.Client{Timeout: 2 * time.Hour, Transport: download.Transport}
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := os.Remove(dst); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		sum, err := download.Fetch(context.Background(), download.Request{
+			Client: client, URL: f.URL, Dst: dst, Label: item.Name + " (full file)",
+			Size: f.Size, NewHash: md5.New,
+		})
+		if err != nil {
+			return err
+		}
+		ok := sum != nil && strings.EqualFold(hex.EncodeToString(sum), f.Hash)
+		if sum == nil {
+			ok, err = fileMatches(dst, f.Size, f.Hash, md5.New, nil)
+			if err != nil {
+				return err
+			}
+		}
+		if ok {
+			if item.Modified > 0 {
+				m := time.Unix(item.Modified, 0)
+				_ = os.Chtimes(dst, m, m)
+			}
+			return nil
+		}
+	}
+	_ = os.Remove(dst)
+	return fmt.Errorf("%s: MD5 mismatch after full-file download", item.Name)
 }
 
 func fetchTorrent(client *http.Client, link, sha1 string) (torrent.Meta, error) {

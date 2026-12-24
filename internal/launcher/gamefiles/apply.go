@@ -167,7 +167,16 @@ func deltaMemory(sourceSize, deltaSize, targetSize int64) int64 {
 	return sourceSize + deltaSize + 2*targetSize
 }
 
+// deltaFallback supplies a complete destination file when the installed source
+// cannot be used for delta decoding. The destination is the stage path, not the
+// installed game path, so a failed update leaves the current client untouched.
+type deltaFallback func(item ManifestFile, dst string) error
+
 func stagePatch(game, payload, stage string, manifest Manifest, jobs int, budget int64) ([]string, error) {
+	return stagePatchWithFallback(game, payload, stage, manifest, jobs, budget, nil)
+}
+
+func stagePatchWithFallback(game, payload, stage string, manifest Manifest, jobs int, budget int64, fallback deltaFallback) ([]string, error) {
 	app, err := sevenzip.OpenReader(filepath.Join(payload, "app.7z.001"))
 	if err != nil {
 		return nil, err
@@ -293,11 +302,15 @@ func stagePatch(game, payload, stage string, manifest Manifest, jobs int, budget
 			continue
 		}
 		stat, err := os.Stat(job.source)
-		if err != nil {
+		if err != nil && (fallback == nil || !errors.Is(err, os.ErrNotExist)) {
 			recordErr(err)
 			break
 		}
-		weight := mem.acquire(deltaMemory(stat.Size(), int64(job.member.file.UncompressedSize), job.item.Size))
+		var sourceSize int64
+		if err == nil {
+			sourceSize = stat.Size()
+		}
+		weight := mem.acquire(deltaMemory(sourceSize, int64(job.member.file.UncompressedSize), job.item.Size))
 		slots <- struct{}{}
 		release := func() {
 			<-slots
@@ -325,6 +338,14 @@ func stagePatch(game, payload, stage string, manifest Manifest, jobs int, budget
 					_, e := vcdiff.DecodeWithCapacity(source, bytes.NewReader(data), w, job.item.Size)
 					return e
 				})
+			}
+			if err != nil && fallback != nil {
+				deltaErr := err
+				log.Printf("%s cannot be patched from the installed file (%v); downloading the complete updated file.\n", job.item.Name, deltaErr)
+				err = fallback(job.item, job.out)
+				if err != nil {
+					err = fmt.Errorf("delta failed: %v; full-file download failed: %w", deltaErr, err)
+				}
 			}
 			if err != nil {
 				recordErr(fmt.Errorf("%s: %w", job.item.Name, err))
