@@ -98,7 +98,13 @@ func InstallPatches(gameRoot string, patches []patchInfo, keepBackups bool) erro
 		if err := ensureFree(cacheRoot, stageSize(stage, manifest)); err != nil {
 			return err
 		}
-		names, err := stagePatch(gameRoot, payload, stage, manifest, jobs, budget)
+		var fallback deltaFallback
+		if i+1 == len(patches) {
+			// The official full client contains the final build. Use it only for
+			// the last patch in a multi-patch sequence.
+			fallback = newVKFullFileFallback(p.Destination)
+		}
+		names, err := stagePatchWithFallback(gameRoot, payload, stage, manifest, jobs, budget, fallback)
 		if err != nil {
 			return err
 		}
@@ -227,7 +233,7 @@ func (p StagedVKPatch) Preload(gameRoot string) error {
 		if free, err := platform.DiskFree(cacheRoot); err != nil {
 			return err
 		} else if free < missing+prefetchReserve {
-			return fmt.Errorf("not enough free space to preload VK Play patch %d -> %d", p.Source, p.Destination)
+			return fmt.Errorf("not enough free space to preload VK Play patch %d -> %d: %s to download", p.Source, p.Destination, progress.FormatBytes(missing))
 		}
 	}
 	log.Printf("Preloading VK Play patch %d -> %d (%s remaining).\n", p.Source, p.Destination, progress.FormatBytes(missing))
