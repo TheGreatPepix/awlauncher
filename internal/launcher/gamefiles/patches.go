@@ -233,7 +233,7 @@ func (p StagedVKPatch) Preload(gameRoot string) error {
 		if free, err := platform.DiskFree(cacheRoot); err != nil {
 			return err
 		} else if free < missing+prefetchReserve {
-			return fmt.Errorf("not enough free space to preload VK Play patch %d -> %d: %s to download", p.Source, p.Destination, progress.FormatBytes(missing))
+			return fmt.Errorf("not enough free space to preload VK Play patch %d -> %d", p.Source, p.Destination)
 		}
 	}
 	log.Printf("Preloading VK Play patch %d -> %d (%s remaining).\n", p.Source, p.Destination, progress.FormatBytes(missing))
